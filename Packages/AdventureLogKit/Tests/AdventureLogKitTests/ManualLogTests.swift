@@ -74,6 +74,19 @@ struct ManualLogTests {
         #expect(log.plannedDone == 4)
     }
 
+    /// A time given by hand replaces the tracked one, and the stop tracking saw isn't listed again.
+    @Test func aTimedMarkStillClaimsTheTrackedStop() throws {
+        let plan = try plan()
+        let lookout = try row("Wineglass Bay Lookout", in: plan)
+        var manual = ManualLog()
+        manual.mark(lookout.row.id, .done(at: SyntheticDrive.at("16:40")))
+        let log = TripLog.day(d2, plan: plan, points: SyntheticDrive.day, manual: manual, now: SyntheticDrive.at("21:00"))
+        let marked = try #require(log.rows.first { $0.rowID == lookout.row.id })
+        #expect(local(marked.actualStart) == "16:40" && marked.isManual)
+        #expect(!log.rows.contains { $0.status == .unplanned && local($0.actualStart) == "16:20" })
+        #expect(log.rows.filter { $0.status == .unplanned }.count == 1, "only the stop at Swansea")
+    }
+
     /// A stop jotted down near one tracking found names it, rather than showing twice.
     @Test func anAddedStopNamesTheDetectedOne() throws {
         var manual = ManualLog()

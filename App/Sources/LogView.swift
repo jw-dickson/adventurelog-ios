@@ -209,9 +209,10 @@ private struct LogContent: View {
         }
     }
 
-    /// Now on today, else midday on that day, in the trip's zone.
+    /// Now when it's that day in the trip's zone, else midday on that day there, so a stop added
+    /// without changing its time stays on the day it was added to.
     private func defaultTime(on date: CalendarDate) -> Date {
-        if date == model.today { return model.now }
+        if CalendarDate(model.now, in: plan.timeZone) == date { return model.now }
         return date.startOfDay(in: plan.timeZone).addingTimeInterval(12 * 3600)
     }
 
@@ -251,7 +252,7 @@ private struct LogContent: View {
                         pickedDate = log.date == model.today ? nil : log.date
                         scope = .day
                     } label: {
-                        TripDayRow(plan: plan, log: log, recording: showsDistance(driven))
+                        TripDayRow(plan: plan, log: log, recording: model.trackingAllowed.contains(tripID))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("log.day.\(log.date)")

@@ -554,18 +554,20 @@ Only after 2 passes: point `PHOTO_PATHS` at the library and turn the trip on.
 ### 1. Build and test
 
 ```bash
-make test-packages
+SWIFT_FLAGS="-Xswiftc -warnings-as-errors" make test-packages
 make test-ui      # LogUITests includes testNotesTheDayByHandWithNoRoute
 ```
 
-**Done when:** everything is green with warnings as errors. `testTodayAsksOnceBeforeRecording` now expects "Route recording is off".
+**Done when:** both are green, with no new warnings in the app target (`make test-ui` doesn't take `SWIFT_FLAGS`; check the build log). `testTodayAsksOnceBeforeRecording` now expects "Route recording is off".
 
-### 2. By hand, on the offline seed
+### 2. By hand
 
-1. With recording declined, open Log: no Driven tile; tap the car hire → Done. Plan done shows 1 / 5.
-2. Tap the lookout → Done at a time…: the time picker shows Tasmanian time; 16:40 shows "40 min later than planned".
-3. Add a stop at 12:30 with a note, then relaunch: the marks and the stop are still there. Sign out and back in: they're gone.
-4. With the seeded track (`track: true`), tap the unplanned stop at 12:20 → Name this stop…: it takes the name in place of "Unplanned stop", and the GPX waypoint has that name.
+Steps 1, 2 and 4 use the offline seed, launched the way `OfflineBrowseUITests.launchOffline` does it (the easiest way is a throwaway XCUITest that calls it and pauses). Step 3 needs a normal signed-in Simulator session against the disposable test server, because the offline seed starts with `-ALResetState YES`: fresh storage and in-memory credentials on every launch.
+
+1. Offline seed, recording declined: open Log. There's no Driven tile. Tap the car hire → Done: Plan done shows 1 / 5.
+2. Tap the lookout → Done at a time…: the picker shows Tasmanian time, and 16:40 shows "40 min later than planned".
+3. Signed in to the test server, on a day of the seeded trip (set the Simulator's date, or `-ALNow`): add a stop with a note and mark an item, then relaunch without `-ALResetState`. The mark and the stop are still there. Sign out and back in: they're gone.
+4. Offline seed with `launchOffline(track: true)`, which sets `AL_SEED_TRACK` to `SyntheticTrack.jsonLines`: tap the unplanned stop at 12:20 → Name this stop…. It takes the name in place of "Unplanned stop", and the GPX waypoint has that name.
 
 ### Results
 

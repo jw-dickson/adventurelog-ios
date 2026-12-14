@@ -97,7 +97,8 @@ public enum TripLog {
     /// day's are used, by the local date in the trip's zone.
     ///
     /// What the person noted by hand wins over tracking: a row marked not done is not done, and a
-    /// row marked done at a time was done then. Marked done with no time, a visit tracking saw
+    /// row marked done at a time was done then (any stop tracking matched to it is still its
+    /// visit). Marked done with no time, a visit tracking saw
     /// keeps its times. A stop added by hand takes the place of an unplanned stop tracking found
     /// around the same time, so it gets its position and a name.
     public static func day(_ date: CalendarDate, plan: TripPlan, points: [TrackPoint], events: [PlaceEvent] = [],
@@ -174,6 +175,9 @@ public enum TripLog {
             case .notDone:
                 rows.append(noted(row(.skipped)))
             case .done(let time?):
+                // The person's time wins, but the stop tracking matched is still this visit's,
+                // so it doesn't show again as an unplanned stop.
+                _ = tracked()
                 rows.append(noted(visited(time, nil)))
             case .done(nil):
                 // Tracking may know when: keep its times if it saw the visit.
