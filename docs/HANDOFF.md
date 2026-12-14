@@ -555,10 +555,14 @@ Only after 2 passes: point `PHOTO_PATHS` at the library and turn the trip on.
 
 ```bash
 SWIFT_FLAGS="-Xswiftc -warnings-as-errors" make test-packages
+make generate
+xcodebuild build -project AdventureLog.xcodeproj -scheme AdventureLog \
+  -destination "$(scripts/simulator.sh destination)" -derivedDataPath build/DerivedData \
+  CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES   # the app, warnings as errors, as CI's ui job builds it
 make test-ui      # LogUITests includes testNotesTheDayByHandWithNoRoute
 ```
 
-**Done when:** both are green, with no new warnings in the app target (`make test-ui` doesn't take `SWIFT_FLAGS`; check the build log). `testTodayAsksOnceBeforeRecording` now expects "Route recording is off".
+**Done when:** all three are green. `testTodayAsksOnceBeforeRecording` now expects "Route recording is off".
 
 ### 2. By hand
 
