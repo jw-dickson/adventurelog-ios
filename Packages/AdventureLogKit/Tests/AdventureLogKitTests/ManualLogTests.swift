@@ -85,6 +85,15 @@ struct ManualLogTests {
         #expect(local(marked.actualStart) == "16:40" && marked.isManual)
         #expect(!log.rows.contains { $0.status == .unplanned && local($0.actualStart) == "16:20" })
         #expect(log.rows.filter { $0.status == .unplanned }.count == 1, "only the stop at Swansea")
+
+        // Also when a geofence saw the arrival.
+        let events = [PlaceEvent(rowID: lookout.row.id, kind: .arrived, time: SyntheticDrive.at("16:21"))]
+        let fenced = TripLog.day(d2, plan: plan, points: SyntheticDrive.day, events: events, manual: manual,
+                                 now: SyntheticDrive.at("21:00"))
+        #expect(local(fenced.rows.first { $0.rowID == lookout.row.id }?.actualStart) == "16:40")
+        #expect(fenced.rows.filter { $0.status == .unplanned }.count == 1, "only the stop at Swansea")
+        let unmarked = TripLog.day(d2, plan: plan, points: SyntheticDrive.day, events: events, now: SyntheticDrive.at("21:00"))
+        #expect(unmarked.rows.filter { $0.status == .unplanned }.count == 1, "a geofenced visit claims its stop too")
     }
 
     /// A stop jotted down near one tracking found names it, rather than showing twice.

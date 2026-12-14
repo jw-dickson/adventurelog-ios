@@ -145,6 +145,11 @@ public enum TripLog {
                 // A geofence saw it: the most direct evidence.
                 let mine = events.filter { $0.rowID == entry.row.id && CalendarDate($0.time, in: zone) == date }.sorted { $0.time < $1.time }
                 if let arrived = mine.first(where: { $0.kind == .arrived }) {
+                    // The stop tracking saw there is this visit too, not an unplanned one.
+                    if let point = summary.coordinate,
+                       let index = nearest(stops, to: point, radius: matchRadius(summary.kind), around: arrived.time, used: used, preferEnd: false) {
+                        used.insert(index)
+                    }
                     return visited(arrived.time, mine.last(where: { $0.kind == .left && $0.time > arrived.time })?.time)
                 }
                 // A leg between two places: left the start, reached the end.
