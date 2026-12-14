@@ -537,3 +537,46 @@ Only after 2 passes: point `PHOTO_PATHS` at the library and turn the trip on.
 3. With two replicas running, only one should log poll passes. Stop that one, and the other should take over within about 15 minutes.
 
 ### Results
+
+---
+
+## Handoff 17 · Noting the day by hand on the Log (2026-12-14)
+
+**Branch:** `claude/trusting-mccarthy-ausphc`. **Goal:** the Log can be kept with no location: planned items marked done or not, and unplanned stops jotted down.
+
+### What changed
+
+- **AdventureLogKit:** `ManualLog` (marks by itinerary row, stops added by hand). `TripLog.day` takes it: marks win over tracking, an untimed "done" keeps a tracked visit's times, and an added stop takes the place of a detected stop within 15 minutes. `LogRow` gains `isManual`, `note` and `manualStopID`. New `ManualLogTests`.
+- **ALStore:** `DeviceStateStore.State.manual`; a state file saved before it still loads.
+- **App:** on the Log, tapping a row opens Done / Done at a time… / Didn't happen / Clear what I noted (Name this stop… for a detected stop). "Add a stop or activity" opens a sheet (what, time, how long, note) that also edits and removes. The distance tile is hidden when recording is off and there's no route. `AppModel` keeps `manualLogs` with the other device state and clears it on sign-out.
+- The package tests (`AdventureLogKit`, and `ALStore` without the Keychain and CryptoKit files) were run on Linux with Swift 6.1. The app and UI tests have not been compiled.
+
+### 1. Build and test
+
+```bash
+SWIFT_FLAGS="-Xswiftc -warnings-as-errors" make test-packages
+# The app and its UI tests, as CI's ui job runs them: everything built with warnings as errors, then tested.
+make generate
+DEST=$(scripts/simulator.sh destination)
+xcodebuild build-for-testing -project AdventureLog.xcodeproj -scheme AdventureLog \
+  -destination "$DEST" -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO \
+  SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+scripts/simulator.sh grant-location
+xcodebuild test-without-building -project AdventureLog.xcodeproj -scheme AdventureLog \
+  -destination "$DEST" -derivedDataPath build/DerivedData \
+  -skip-testing:AdventureLogUITests/GalleryUITests   # LogUITests includes testNotesTheDayByHandWithNoRoute
+```
+
+**Done when:** all three are green. `testTodayAsksOnceBeforeRecording` now expects "Route recording is off".
+
+### 2. By hand
+
+Steps 1, 2 and 4 use the offline seed, launched the way `OfflineBrowseUITests.launchOffline` does it (the easiest way is a throwaway XCUITest that calls it and pauses). Step 3 needs a normal signed-in Simulator session against the disposable test server, because the offline seed starts with `-ALResetState YES`: fresh storage and in-memory credentials on every launch.
+
+1. Offline seed, recording declined: open Log. There's no Driven tile. Tap the car hire → Done: Plan done shows 1 / 5.
+2. Tap the lookout → Done at a time…: the picker shows Tasmanian time, and 16:40 shows "40 min later than planned".
+3. Signed in to the test server, on a day of the seeded trip (set the Simulator's date, or `-ALNow`): add a stop with a note and mark an item, then relaunch without `-ALResetState`. The mark and the stop are still there. Sign out and back in: they're gone.
+4. Offline seed with `launchOffline(track: true)`, which sets `AL_SEED_TRACK` to `SyntheticTrack.jsonLines`: tap the unplanned stop at 12:20 → Name this stop…. It takes the name in place of "Unplanned stop", and the GPX waypoint has that name.
+
+### Results
+

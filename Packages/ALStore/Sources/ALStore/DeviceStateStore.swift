@@ -3,8 +3,8 @@
 import AdventureLogKit
 import Foundation
 
-/// What only this phone knows: edits not yet on the server, the rows skipped on Today, and the
-/// drive times it looked up.
+/// What only this phone knows: edits not yet on the server, the rows skipped on Today, what the
+/// person noted on the Log by hand, and the drive times it looked up.
 ///
 /// Kept apart from the trip snapshots, which are always exactly what the server sent, so a
 /// refresh can never overwrite an unsent edit. One small JSON file, written after every change.
@@ -18,18 +18,21 @@ public actor DeviceStateStore {
         public var trackingDeclined: Set<String>
         /// Drive times from Apple Maps, for every trip (#42).
         public var routes: RouteTimes
+        /// Marks and added stops from the Log, by trip id. Never sent to the server.
+        public var manual: [String: ManualLog]
 
         public init(outbox: Outbox = Outbox(), skipped: [String: Set<String>] = [:],
                     trackingAllowed: Set<String> = [], trackingDeclined: Set<String> = [],
-                    routes: RouteTimes = RouteTimes()) {
+                    routes: RouteTimes = RouteTimes(), manual: [String: ManualLog] = [:]) {
             self.outbox = outbox
             self.skipped = skipped
             self.trackingAllowed = trackingAllowed
             self.trackingDeclined = trackingDeclined
             self.routes = routes
+            self.manual = manual
         }
 
-        private enum CodingKeys: String, CodingKey { case outbox, skipped, trackingAllowed, trackingDeclined, routes }
+        private enum CodingKeys: String, CodingKey { case outbox, skipped, trackingAllowed, trackingDeclined, routes, manual }
 
         /// Fields added later decode as empty, so an update never loses unsent edits.
         public init(from decoder: any Decoder) throws {
@@ -40,6 +43,7 @@ public actor DeviceStateStore {
             trackingDeclined = try container.decodeIfPresent(Set<String>.self, forKey: .trackingDeclined) ?? []
             // Only a cache: one that can't be read starts empty rather than losing the rest.
             routes = (try? container.decodeIfPresent(RouteTimes.self, forKey: .routes)) ?? RouteTimes()
+            manual = try container.decodeIfPresent([String: ManualLog].self, forKey: .manual) ?? [:]
         }
     }
 

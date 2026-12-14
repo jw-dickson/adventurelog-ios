@@ -53,6 +53,8 @@ final class AppModel {
     private(set) var outbox = Outbox()
     /// Itinerary rows skipped on Today, by trip. Kept on this phone only.
     private(set) var skipped: [String: Set<String>] = [:]
+    /// What the person noted on the Log by hand, by trip. Kept on this phone only.
+    private(set) var manualLogs: [String: ManualLog] = [:]
     /// Drive times looked up with Apple Maps for the plan's legs (#42). Kept on this phone only.
     var routeTimes = RouteTimes()
     /// A lookup run is under way, so another doesn't start beside it.
@@ -430,6 +432,7 @@ final class AppModel {
         newestFetchShown = [:]
         outbox = Outbox()
         skipped = [:]
+        manualLogs = [:]
         selectedTripID = nil
         tripListSavedAt = nil
         replanRequest = nil
@@ -658,6 +661,34 @@ final class AppModel {
         saveDeviceState()
         scheduleReminderUpdate()
         if tripID == trackedTripID { updateTracking() }
+    }
+
+    // MARK: Noting the day by hand (this phone only, no location needed)
+
+    /// Marks a planned row as done (at a time, or not said) or not done; `nil` clears the mark.
+    func setMark(_ mark: ManualLog.Mark?, rowID: String, tripID: String) {
+        updateManualLog(tripID) { $0.mark(rowID, mark) }
+    }
+
+    /// Adds a stop or activity that wasn't in the plan, or changes one added before.
+    func saveManualStop(_ stop: ManualLog.Stop, tripID: String) {
+        updateManualLog(tripID) { $0.save(stop) }
+    }
+
+    func removeManualStop(id: String, tripID: String) {
+        updateManualLog(tripID) { $0.removeStop(id: id) }
+    }
+
+    func manualStop(id: String, tripID: String) -> ManualLog.Stop? {
+        manualLogs[tripID]?.stops.first { $0.id == id }
+    }
+
+    private func updateManualLog(_ tripID: String, _ change: (inout ManualLog) -> Void) {
+        guard credentials != nil else { return }
+        var log = manualLogs[tripID] ?? ManualLog()
+        change(&log)
+        manualLogs[tripID] = log.isEmpty ? nil : log
+        saveDeviceState()
     }
 
     // MARK: Replan (Stage 5)
@@ -1173,7 +1204,7 @@ final class AppModel {
         var points = trackPoints[tripID] ?? []
         if tripID == trackedTripID { points += tracker.buffered }
         return TripLog.day(date, plan: plan, points: points, events: placeEvents[tripID] ?? [],
-                           skipped: skipped[tripID] ?? [], now: now)
+                           skipped: skipped[tripID] ?? [], manual: manualLogs[tripID] ?? ManualLog(), now: now)
     }
 
     /// The trip's route as a GPX file, one segment per day, with unplanned stops as waypoints.
@@ -1392,7 +1423,7 @@ final class AppModel {
 
     // MARK: Device state
 
-    /// Loads unsent edits and skips saved by an earlier launch, once.
+    /// Loads unsent edits, skips and Log notes saved by an earlier launch, once.
     private func loadDeviceState() async {
         guard !deviceStateLoaded else { return }
         let started = session
@@ -1404,13 +1435,14 @@ final class AppModel {
         trackingAllowed = state.trackingAllowed
         trackingDeclined = state.trackingDeclined
         routeTimes = state.routes
+        manualLogs = state.manual
         for id in savedTrips.keys { show(id) }
     }
 
     func saveDeviceState() {
         let state = DeviceStateStore.State(outbox: outbox, skipped: skipped,
                                            trackingAllowed: trackingAllowed, trackingDeclined: trackingDeclined,
-                                           routes: routeTimes)
+                                           routes: routeTimes, manual: manualLogs)
         let store = deviceState
         queueWrite { try? await store.save(state) }
     }

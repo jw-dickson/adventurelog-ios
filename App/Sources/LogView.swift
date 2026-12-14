@@ -8,8 +8,10 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// The Log tab (Design/review-1, 07): what actually happened against the plan, from the route
-/// this phone recorded. Trip shows every day so far; Today (or a day picked from Trip) shows the
-/// plan item by item. The route stays on the phone; GPX shares it. With a companion that has
+/// this phone recorded and what the person noted by hand. Trip shows every day so far; Today (or a
+/// day picked from Trip) shows the plan item by item, where a tap marks an item done or not, and
+/// stops that weren't planned can be jotted down. Noting needs no location, so the Log works with
+/// recording off. The route and notes stay on the phone; GPX shares the route. With a companion that has
 /// photos set up, the trip's photos are matched to its stops for Lightroom (Stage 6).
 struct LogView: View {
     enum Scope: Hashable { case trip, day }
@@ -55,6 +57,16 @@ private struct LogContent: View {
     @Binding var scope: LogView.Scope
     @Binding var pickedDate: CalendarDate?
     @Environment(AppModel.self) private var model
+    /// The row whose "did it happen?" choices are showing.
+    @State private var marking: LogRow?
+    /// The row being marked done at a time.
+    @State private var timing: LogRow?
+    @State private var editingStop: ManualStopSheet.Request?
+
+    /// Whether this trip's route is recorded, or was on some day: otherwise distance isn't shown.
+    private func showsDistance(_ kilometres: Double) -> Bool {
+        kilometres > 0 || model.trackingAllowed.contains(tripID)
+    }
 
     /// Trip days up to today (all of them once the trip is over).
     private var daysSoFar: [CalendarDate] {
@@ -90,6 +102,18 @@ private struct LogContent: View {
             .padding(.bottom, ALSpace.space6)
         }
         .refreshable { await model.loadTrip(id: tripID) }
+        .confirmationDialog(marking?.title ?? "", isPresented: Binding(get: { marking != nil }, set: { if !$0 { marking = nil } }),
+                            titleVisibility: .visible, presenting: marking) { row in
+            markActions(row)
+        }
+        .sheet(item: $timing) { row in
+            MarkTimeSheet(row: row, initial: row.actualStart ?? row.plannedStart ?? defaultTime(on: date ?? model.today)) { time in
+                if let rowID = row.rowID { model.setMark(.done(at: time), rowID: rowID, tripID: tripID) }
+            }
+        }
+        .sheet(item: $editingStop) { request in
+            ManualStopSheet(request: request, tripID: tripID, zone: plan.timeZone)
+        }
         .accessibilityIdentifier("log.view")
     }
 
@@ -108,9 +132,11 @@ private struct LogContent: View {
                     .foregroundStyle(ALColor.ink)
             }
             HStack(spacing: ALSpace.space3) {
-                StatTile(label: "Driven", value: kilometresText(log.drivenKilometres), unit: "km",
-                         progress: log.plannedKilometres.map { min(log.drivenKilometres / max($0, 1), 1) } ?? (log.drivenKilometres > 0 ? 1 : 0))
-                    .accessibilityIdentifier("log.driven")
+                if showsDistance(log.drivenKilometres) || !log.points.isEmpty {
+                    StatTile(label: "Driven", value: kilometresText(log.drivenKilometres), unit: "km",
+                             progress: log.plannedKilometres.map { min(log.drivenKilometres / max($0, 1), 1) } ?? (log.drivenKilometres > 0 ? 1 : 0))
+                        .accessibilityIdentifier("log.driven")
+                }
                 StatTile(label: "Plan done", value: "\(log.plannedDone)", unit: "/ \(log.plannedCount)",
                          progress: log.plannedCount == 0 ? 0 : Double(log.plannedDone) / Double(log.plannedCount))
                     .accessibilityIdentifier("log.done")
@@ -124,17 +150,27 @@ private struct LogContent: View {
                 Overline("Plan vs what happened").padding(.top, ALSpace.space2)
                 VStack(spacing: 0) {
                     ForEach(Array(log.rows.enumerated()), id: \.element.id) { index, row in
-                        LogRowView(row: row)
+                        Button { tapped(row) } label: { LogRowView(row: row) }
+                            .buttonStyle(.plain)
+                            .accessibilityHint(row.manualStopID != nil ? "Edits it" : "Notes whether it happened")
                         if index < log.rows.count - 1 { Divider().overlay(ALColor.hairline) }
                     }
                 }
                 .padding(.horizontal, ALSpace.space3)
                 .background(ALColor.surface200, in: RoundedRectangle(cornerRadius: ALRadius.box, style: .continuous))
             }
+            Button {
+                editingStop = .init(stop: ManualLog.Stop(title: "", time: defaultTime(on: date)), isNew: true)
+            } label: {
+                Label("Add a stop or activity", systemImage: "plus").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(ALButtonStyle(.secondary))
+            .accessibilityIdentifier("log.addStop")
             if log.points.isEmpty {
-                Text(log.date == model.today ? "No route recorded yet today." : "No route was recorded this day.")
+                Text(routeNote(for: log.date))
                     .font(ALFont.footnote)
                     .foregroundStyle(ALColor.inkMuted)
+                    .accessibilityIdentifier("log.routeNote")
             }
             exportSection(days: [date], hasRoute: !log.points.isEmpty)
             PhotosSection(tripID: tripID, plan: plan, date: date)
@@ -146,6 +182,47 @@ private struct LogContent: View {
         }
     }
 
+    // MARK: Noting by hand
+
+    private func tapped(_ row: LogRow) {
+        if let id = row.manualStopID, let stop = model.manualStop(id: id, tripID: tripID) {
+            editingStop = .init(stop: stop, isNew: false)
+        } else {
+            marking = row
+        }
+    }
+
+    @ViewBuilder private func markActions(_ row: LogRow) -> some View {
+        if let rowID = row.rowID {
+            Button("Done") { model.setMark(.done(at: nil), rowID: rowID, tripID: tripID) }
+            Button("Done at a time…") { timing = row }
+            Button("Didn't happen") { model.setMark(.notDone, rowID: rowID, tripID: tripID) }
+            if model.manualLogs[tripID]?.marks[rowID] != nil {
+                Button("Clear what I noted", role: .destructive) { model.setMark(nil, rowID: rowID, tripID: tripID) }
+            }
+        } else if let start = row.actualStart {
+            // A stop tracking found: naming it adds a stop by hand that takes its place.
+            Button("Name this stop…") {
+                let minutes = row.actualEnd.map { Int(($0.timeIntervalSince(start) / 60).rounded()) }
+                editingStop = .init(stop: ManualLog.Stop(title: "", time: start, minutes: minutes), isNew: true)
+            }
+        }
+    }
+
+    /// Now when it's that day in the trip's zone, else midday on that day there, so a stop added
+    /// without changing its time stays on the day it was added to.
+    private func defaultTime(on date: CalendarDate) -> Date {
+        if CalendarDate(model.now, in: plan.timeZone) == date { return model.now }
+        return date.startOfDay(in: plan.timeZone).addingTimeInterval(12 * 3600)
+    }
+
+    private func routeNote(for date: CalendarDate) -> String {
+        if !model.trackingAllowed.contains(tripID) {
+            return "Route recording is off. Tap an item to note whether it happened."
+        }
+        return date == model.today ? "No route recorded yet today." : "No route was recorded this day."
+    }
+
     // MARK: Whole trip
 
     @ViewBuilder private var tripSection: some View {
@@ -155,8 +232,10 @@ private struct LogContent: View {
         let done = logs.reduce(0) { $0 + $1.plannedDone }
         let count = logs.reduce(0) { $0 + $1.plannedCount }
         HStack(spacing: ALSpace.space3) {
-            StatTile(label: "Driven", value: kilometresText(driven), unit: "km",
-                     progress: planned > 0 ? min(driven / planned, 1) : (driven > 0 ? 1 : 0))
+            if showsDistance(driven) {
+                StatTile(label: "Driven", value: kilometresText(driven), unit: "km",
+                         progress: planned > 0 ? min(driven / planned, 1) : (driven > 0 ? 1 : 0))
+            }
             StatTile(label: "Plan done", value: "\(done)", unit: "/ \(count)",
                      progress: count == 0 ? 0 : Double(done) / Double(count))
         }
@@ -173,7 +252,7 @@ private struct LogContent: View {
                         pickedDate = log.date == model.today ? nil : log.date
                         scope = .day
                     } label: {
-                        TripDayRow(plan: plan, log: log)
+                        TripDayRow(plan: plan, log: log, recording: model.trackingAllowed.contains(tripID))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("log.day.\(log.date)")
@@ -277,11 +356,18 @@ private struct LogRowView: View {
                 Text(row.detail)
                     .font(ALFont.subheadline)
                     .foregroundStyle(ALColor.inkMuted)
+                if let note = row.note {
+                    Text(note)
+                        .font(ALFont.subheadline)
+                        .foregroundStyle(ALColor.ink)
+                        .lineLimit(3)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             badge
         }
         .padding(.vertical, ALSpace.space3)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("log.row")
     }
@@ -298,7 +384,7 @@ private struct LogRowView: View {
         case .late: ALBadge("Late", style: .drift)
         case .skipped: ALBadge("Skipped", style: .skipped)
         case .missed: ALBadge("Missed", style: .neutral)
-        case .unplanned: ALBadge("New", style: .info)
+        case .unplanned: ALBadge(row.isManual ? "Added" : "New", style: .info)
         case .upcoming: EmptyView()
         }
     }
@@ -307,6 +393,8 @@ private struct LogRowView: View {
 private struct TripDayRow: View {
     let plan: TripPlan
     let log: DayLog
+    /// The trip's route is recorded, so a day without one is worth saying.
+    let recording: Bool
 
     var body: some View {
         HStack(spacing: ALSpace.space3) {
@@ -332,7 +420,7 @@ private struct TripDayRow: View {
         if log.drivenKilometres >= 0.1 { parts.append("\(Int(log.drivenKilometres.rounded())) km") }
         let unplanned = log.rows.filter { $0.status == .unplanned }.count
         if unplanned > 0 { parts.append(unplanned == 1 ? "1 unplanned stop" : "\(unplanned) unplanned stops") }
-        if log.points.isEmpty { parts.append("no route") }
+        if log.points.isEmpty, recording { parts.append("no route") }
         return parts.joined(separator: " · ")
     }
 }
@@ -416,4 +504,152 @@ struct GPXExport: Transferable, Sendable {
 
 extension UTType {
     static var gpx: UTType { UTType(filenameExtension: "gpx", conformingTo: .xml) ?? .xml }
+}
+
+/// "Done at a time…": when a planned item actually happened, in the trip's zone.
+private struct MarkTimeSheet: View {
+    let row: LogRow
+    let onSave: (Date) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var time: Date
+
+    init(row: LogRow, initial: Date, onSave: @escaping (Date) -> Void) {
+        self.row = row
+        self.onSave = onSave
+        _time = State(initialValue: initial)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                DatePicker(row.isLeg ? "Left at" : "Started at", selection: $time, displayedComponents: .hourAndMinute)
+                    .accessibilityIdentifier("log.markTime.time")
+                if let planned = row.plannedStart {
+                    Text("Planned for \(TripTime.shortTime(planned, in: row.zone))")
+                        .font(ALFont.footnote)
+                        .foregroundStyle(ALColor.inkMuted)
+                }
+            }
+            .environment(\.timeZone, row.zone)
+            .navigationTitle(row.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        onSave(time)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("log.markTime.save")
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+/// Jots down a stop or activity that wasn't in the plan, or changes or removes one. Kept on this
+/// phone with the rest of the Log; it needs no location.
+struct ManualStopSheet: View {
+    struct Request: Identifiable {
+        let id = UUID()
+        let stop: ManualLog.Stop
+        let isNew: Bool
+    }
+
+    let request: Request
+    let tripID: String
+    let zone: TimeZone
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var title: String
+    @State private var time: Date
+    @State private var minutes: Int?
+    @State private var note: String
+    @FocusState private var focused: Bool
+
+    static let durations: [Int] = [10, 15, 20, 30, 45, 60, 90, 120, 180, 240]
+
+    init(request: Request, tripID: String, zone: TimeZone) {
+        self.request = request
+        self.tripID = tripID
+        self.zone = zone
+        _title = State(initialValue: request.stop.title)
+        _time = State(initialValue: request.stop.time)
+        _minutes = State(initialValue: request.stop.minutes)
+        _note = State(initialValue: request.stop.note ?? "")
+    }
+
+    private var canSave: Bool { FieldValue.clean(title) != nil }
+
+    /// The usual lengths, plus an odd one from a stop being named or edited.
+    private var durationChoices: [Int] {
+        guard let minutes, !Self.durations.contains(minutes) else { return Self.durations }
+        return (Self.durations + [minutes]).sorted()
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("What was it?", text: $title)
+                        .focused($focused)
+                        .submitLabel(.done)
+                        .onSubmit { if canSave { save() } }
+                        .accessibilityIdentifier("log.stop.title")
+                    DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute)
+                        .accessibilityIdentifier("log.stop.time")
+                    Picker("How long", selection: $minutes) {
+                        Text("Not sure").tag(Int?.none)
+                        ForEach(durationChoices, id: \.self) { value in
+                            Text(ItemSummary.durationText(minutes: value)).tag(Int?.some(value))
+                        }
+                    }
+                    .accessibilityIdentifier("log.stop.duration")
+                }
+                Section {
+                    TextField("Note (optional)", text: $note, axis: .vertical)
+                        .lineLimit(2...5)
+                        .accessibilityIdentifier("log.stop.note")
+                } footer: {
+                    Text("Saved on this phone, with the rest of the Log. No location needed.")
+                }
+                if !request.isNew {
+                    Section {
+                        Button("Remove from the Log", role: .destructive) {
+                            model.removeManualStop(id: request.stop.id, tripID: tripID)
+                            dismiss()
+                        }
+                        .accessibilityIdentifier("log.stop.remove")
+                    }
+                }
+            }
+            .environment(\.timeZone, zone)
+            .navigationTitle(request.isNew ? "Add a stop" : "Edit stop")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(request.isNew ? "Add" : "Save") { save() }
+                        .fontWeight(.semibold)
+                        .disabled(!canSave)
+                        .accessibilityIdentifier("log.stop.save")
+                }
+            }
+            .onAppear { if request.isNew { focused = true } }
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(request.isNew && canSave)
+    }
+
+    private func save() {
+        var stop = request.stop
+        stop.title = title
+        stop.time = time
+        stop.minutes = minutes
+        stop.note = note
+        model.saveManualStop(stop, tripID: tripID)
+        dismiss()
+    }
 }

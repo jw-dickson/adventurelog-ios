@@ -9,13 +9,13 @@ public struct LogRow: Sendable, Hashable, Identifiable {
         case done
         /// Visited, this many minutes after the planned start.
         case late(minutes: Int)
-        /// Skipped on Today.
+        /// Skipped on Today, or noted as not done.
         case skipped
         /// Its time has passed and the phone never went there.
         case missed
         /// Still ahead.
         case upcoming
-        /// A stop that wasn't in the plan.
+        /// A stop that wasn't in the plan, found by tracking or added by hand.
         case unplanned
     }
 
@@ -34,11 +34,23 @@ public struct LogRow: Sendable, Hashable, Identifiable {
     public let itemID: String?
     /// A journey rather than a place: its times are leaving and arriving.
     public let isLeg: Bool
+    /// The person noted it by hand (``ManualLog``) rather than tracking seeing it.
+    public var isManual = false
+    /// The person's note, for a stop they added.
+    public var note: String?
+    /// The ``ManualLog/Stop`` this row shows, to edit it.
+    public var manualStopID: String?
 
     /// "12 min late · 14 min ride", "Unplanned stop · 22 min", "Not visited".
     public var detail: String {
         let stay = actualStart.flatMap { start in actualEnd.map { Int(($0.timeIntervalSince(start) / 60).rounded()) } }
         switch status {
+        case .done where isManual:
+            return "Marked done"
+        case .skipped where isManual:
+            return "Didn't happen"
+        case .unplanned where isManual:
+            return "Added by you" + (stay.map { " · \(ItemSummary.durationText(minutes: max($0, 1)))" } ?? "")
         case .done:
             if isLeg { return stay.map { "Took \(ItemSummary.durationText(minutes: max($0, 1)))" } ?? "On the way" }
             return stay.map { $0 > 0 ? "Stayed \(ItemSummary.durationText(minutes: $0))" : "Visited" } ?? "Visited"
@@ -56,7 +68,8 @@ public struct LogRow: Sendable, Hashable, Identifiable {
     }
 }
 
-/// What happened on one day of a trip, from the track and geofence events.
+/// What happened on one day of a trip, from the track and geofence events and what the person
+/// noted by hand.
 public struct DayLog: Sendable {
     public let date: CalendarDate
     public let rows: [LogRow]
@@ -77,11 +90,19 @@ public enum TripLog {
     static let lateAfter: TimeInterval = 10 * 60
     /// Unplanned stops shorter than this are left out of the log (they're still in the GPX).
     static let unplannedMinimum: TimeInterval = 10 * 60
+    /// A stop added by hand names a detected stop when its time is this close to it.
+    static let manualStopSlack: TimeInterval = 15 * 60
 
-    /// The log for `date`. Points and events can cover the whole trip; only the day's are used,
-    /// by the local date in the trip's zone.
+    /// The log for `date`. Points, events and manual stops can cover the whole trip; only the
+    /// day's are used, by the local date in the trip's zone.
+    ///
+    /// What the person noted by hand wins over tracking: a row marked not done is not done, and a
+    /// row marked done at a time was done then (any stop tracking matched to it is still its
+    /// visit). Marked done with no time, a visit tracking saw
+    /// keeps its times. A stop added by hand takes the place of an unplanned stop tracking found
+    /// around the same time, so it gets its position and a name.
     public static func day(_ date: CalendarDate, plan: TripPlan, points: [TrackPoint], events: [PlaceEvent] = [],
-                           skipped: Set<String> = [], now: Date) -> DayLog {
+                           skipped: Set<String> = [], manual: ManualLog = ManualLog(), now: Date) -> DayLog {
         let zone = plan.timeZone
         let dayPoints = points.filter { CalendarDate($0.time, in: zone) == date }.sorted { $0.time < $1.time }
         let stops = StopDetector.stops(in: dayPoints)
@@ -115,20 +136,28 @@ public enum TripLog {
                 return row(.done, start: start, end: end)
             }
 
-            if skipped.contains(entry.row.id) {
-                rows.append(row(.skipped))
-                continue
+            func noted(_ row: LogRow) -> LogRow {
+                var row = row
+                row.isManual = true
+                return row
             }
-            // A geofence saw it: the most direct evidence.
-            let mine = events.filter { $0.rowID == entry.row.id && CalendarDate($0.time, in: zone) == date }.sorted { $0.time < $1.time }
-            if let arrived = mine.first(where: { $0.kind == .arrived }) {
-                rows.append(visited(arrived.time, mine.last(where: { $0.kind == .left && $0.time > arrived.time })?.time))
-                continue
-            }
-            // A leg between two places: left the start, reached the end.
-            if case .transportation(let leg) = entry.item, let from = summary.coordinate, let to = summary.destination,
-               LeaveBy.kilometres(from: from, to: to) > 0.3 {
-                if leg.type != .plane, let departure = nearest(stops, to: from, radius: 200, around: summary.start, used: [], preferEnd: true) {
+            func tracked() -> LogRow {
+                // A geofence saw it: the most direct evidence.
+                let mine = events.filter { $0.rowID == entry.row.id && CalendarDate($0.time, in: zone) == date }.sorted { $0.time < $1.time }
+                if let arrived = mine.first(where: { $0.kind == .arrived }) {
+                    // The stop tracking saw there is this visit too, not an unplanned one.
+                    if let point = summary.coordinate,
+                       let index = nearest(stops, to: point, radius: matchRadius(summary.kind), around: arrived.time, used: used, preferEnd: false) {
+                        used.insert(index)
+                    }
+                    return visited(arrived.time, mine.last(where: { $0.kind == .left && $0.time > arrived.time })?.time)
+                }
+                // A leg between two places: left the start, reached the end.
+                if case .transportation(let leg) = entry.item, let from = summary.coordinate, let to = summary.destination,
+                   LeaveBy.kilometres(from: from, to: to) > 0.3 {
+                    guard leg.type != .plane,
+                          let departure = nearest(stops, to: from, radius: 200, around: summary.start, used: [], preferEnd: true)
+                    else { return row(passed(summary, now: now) ? .missed : .upcoming) }
                     let arrival = stops.indices.first { index in
                         stops[index].start > stops[departure].end && distance(stops[index], to) <= 200
                     }
@@ -136,24 +165,57 @@ public enum TripLog {
                     let end = arrival.map { stops[$0].start }
                     legEnds.insert(departure)
                     if let arrival { legEnds.insert(arrival) }
-                    rows.append(visited(start, end))
-                } else {
-                    rows.append(row(passed(summary, now: now) ? .missed : .upcoming))
+                    return visited(start, end)
                 }
-                continue
+                // A place or a stay (or a hire that starts and ends in one place).
+                if let point = summary.coordinate,
+                   let index = nearest(stops, to: point, radius: matchRadius(summary.kind), around: summary.start, used: used, preferEnd: false) {
+                    used.insert(index)
+                    return visited(stops[index].start, stops[index].end)
+                }
+                return row(passed(summary, now: now) ? .missed : .upcoming)
             }
-            // A place or a stay (or a hire that starts and ends in one place).
-            if let point = summary.coordinate,
-               let index = nearest(stops, to: point, radius: matchRadius(summary.kind), around: summary.start, used: used, preferEnd: false) {
-                used.insert(index)
-                rows.append(visited(stops[index].start, stops[index].end))
-            } else {
-                rows.append(row(passed(summary, now: now) ? .missed : .upcoming))
+
+            switch manual.marks[entry.row.id] {
+            case .notDone:
+                rows.append(noted(row(.skipped)))
+            case .done(let time?):
+                // The person's time wins, but the stop tracking matched is still this visit's,
+                // so it doesn't show again as an unplanned stop.
+                _ = tracked()
+                rows.append(noted(visited(time, nil)))
+            case .done(nil):
+                // Tracking may know when: keep its times if it saw the visit.
+                let seen = tracked()
+                switch seen.status {
+                case .done, .late: rows.append(seen)
+                default: rows.append(noted(row(.done)))
+                }
+            case nil:
+                rows.append(skipped.contains(entry.row.id) ? row(.skipped) : tracked())
             }
         }
 
         let planned = rows.count
         let done = rows.filter { if case .done = $0.status { return true }; if case .late = $0.status { return true }; return false }.count
+        // Stops added by hand, each naming the free detected stop closest to it in time, if any.
+        for added in manual.stops(on: date, in: zone) {
+            let near = stops.indices.filter { index in
+                !used.contains(index) && !legEnds.contains(index)
+                    && added.time >= stops[index].start.addingTimeInterval(-manualStopSlack)
+                    && added.time <= stops[index].end.addingTimeInterval(manualStopSlack)
+            }
+            let match = near.min { abs(stops[$0].start.timeIntervalSince(added.time)) < abs(stops[$1].start.timeIntervalSince(added.time)) }
+            if let match { used.insert(match) }
+            var row = LogRow(id: "manual-\(added.id)", title: added.title, symbol: "square.and.pencil", status: .unplanned,
+                             plannedStart: nil, actualStart: added.time,
+                             actualEnd: added.end ?? match.map { max(stops[$0].end, added.time) },
+                             zone: zone, coordinate: match.flatMap { stops[$0].coordinate }, rowID: nil, itemID: nil, isLeg: false)
+            row.isManual = true
+            row.note = added.note
+            row.manualStopID = added.id
+            rows.append(row)
+        }
         for (index, stop) in stops.enumerated() where !used.contains(index) && !legEnds.contains(index) && stop.duration >= unplannedMinimum {
             rows.append(LogRow(id: "stop-\(Int(stop.start.timeIntervalSince1970))", title: "Unplanned stop", symbol: "mappin",
                                status: .unplanned, plannedStart: nil, actualStart: stop.start, actualEnd: stop.end,
