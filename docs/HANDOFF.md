@@ -555,11 +555,16 @@ Only after 2 passes: point `PHOTO_PATHS` at the library and turn the trip on.
 
 ```bash
 SWIFT_FLAGS="-Xswiftc -warnings-as-errors" make test-packages
+# The app and its UI tests, as CI's ui job runs them: everything built with warnings as errors, then tested.
 make generate
-xcodebuild build -project AdventureLog.xcodeproj -scheme AdventureLog \
-  -destination "$(scripts/simulator.sh destination)" -derivedDataPath build/DerivedData \
-  CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES   # the app, warnings as errors, as CI's ui job builds it
-make test-ui      # LogUITests includes testNotesTheDayByHandWithNoRoute
+DEST=$(scripts/simulator.sh destination)
+xcodebuild build-for-testing -project AdventureLog.xcodeproj -scheme AdventureLog \
+  -destination "$DEST" -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO \
+  SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+scripts/simulator.sh grant-location
+xcodebuild test-without-building -project AdventureLog.xcodeproj -scheme AdventureLog \
+  -destination "$DEST" -derivedDataPath build/DerivedData \
+  -skip-testing:AdventureLogUITests/GalleryUITests   # LogUITests includes testNotesTheDayByHandWithNoRoute
 ```
 
 **Done when:** all three are green. `testTodayAsksOnceBeforeRecording` now expects "Route recording is off".
