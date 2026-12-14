@@ -537,3 +537,35 @@ Only after 2 passes: point `PHOTO_PATHS` at the library and turn the trip on.
 3. With two replicas running, only one should log poll passes. Stop that one, and the other should take over within about 15 minutes.
 
 ### Results
+
+---
+
+## Handoff 17 · Noting the day by hand on the Log (2026-12-14)
+
+**Branch:** `claude/trusting-mccarthy-ausphc`. **Goal:** the Log can be kept with no location: planned items marked done or not, and unplanned stops jotted down.
+
+### What changed
+
+- **AdventureLogKit:** `ManualLog` (marks by itinerary row, stops added by hand). `TripLog.day` takes it: marks win over tracking, an untimed "done" keeps a tracked visit's times, and an added stop takes the place of a detected stop within 15 minutes. `LogRow` gains `isManual`, `note` and `manualStopID`. New `ManualLogTests`.
+- **ALStore:** `DeviceStateStore.State.manual`; a state file saved before it still loads.
+- **App:** on the Log, tapping a row opens Done / Done at a time… / Didn't happen / Clear what I noted (Name this stop… for a detected stop). "Add a stop or activity" opens a sheet (what, time, how long, note) that also edits and removes. The distance tile is hidden when recording is off and there's no route. `AppModel` keeps `manualLogs` with the other device state and clears it on sign-out.
+- The package tests (`AdventureLogKit`, and `ALStore` without the Keychain and CryptoKit files) were run on Linux with Swift 6.1. The app and UI tests have not been compiled.
+
+### 1. Build and test
+
+```bash
+make test-packages
+make test-ui      # LogUITests includes testNotesTheDayByHandWithNoRoute
+```
+
+**Done when:** everything is green with warnings as errors. `testTodayAsksOnceBeforeRecording` now expects "Route recording is off".
+
+### 2. By hand, on the offline seed
+
+1. With recording declined, open Log: no Driven tile; tap the car hire → Done. Plan done shows 1 / 5.
+2. Tap the lookout → Done at a time…: the time picker shows Tasmanian time; 16:40 shows "40 min later than planned".
+3. Add a stop at 12:30 with a note, then relaunch: the marks and the stop are still there. Sign out and back in: they're gone.
+4. With the seeded track (`track: true`), tap the unplanned stop at 12:20 → Name this stop…: it takes the name in place of "Unplanned stop", and the GPX waypoint has that name.
+
+### Results
+

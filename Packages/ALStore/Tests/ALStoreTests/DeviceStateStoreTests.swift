@@ -21,12 +21,23 @@ struct DeviceStateStoreTests {
         let leg = RouteTimes.Leg(from: ItemSummary.Coordinate(-42.12, 148.30)!, to: ItemSummary.Coordinate(-42.12, 148.34)!,
                                  departure: .now)
         state.routes.record(leg, seconds: 600, at: .now)
+        state.manual["t"] = ManualLog(marks: ["row-2": .done(at: Date(timeIntervalSince1970: 1_804_500_000)), "row-3": .notDone],
+                                      stops: [.init(id: "s", title: "Bakery", time: Date(timeIntervalSince1970: 1_804_501_000), minutes: 20)])
         try await store.save(state)
 
         let relaunched = DeviceStateStore(directory: directory)
         let loaded = await relaunched.load()
         #expect(loaded == state)
         #expect(loaded.outbox.waitingCount == 1)
+        #expect(loaded.manual["t"]?.stops.first?.title == "Bakery")
+    }
+
+    @Test func stateSavedBeforeTheManualLogStillLoads() async throws {
+        let (store, directory) = makeStore()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(#"{"skipped":{"t":["r"]}}"#.utf8).write(to: directory.appending(path: "device-state.json"))
+        let loaded = await store.load()
+        #expect(loaded.skipped == ["t": ["r"]] && loaded.manual.isEmpty)
     }
 
     @Test func unreadableStateStartsEmptyAndRemoveAllDeletes() async throws {

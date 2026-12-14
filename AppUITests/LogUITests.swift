@@ -115,6 +115,61 @@ final class LogUITests: XCTestCase {
         let tracking = app.switches["log.tracking"]
         XCTAssertTrue(tracking.waitForExistence(timeout: 10))
         XCTAssertEqual(tracking.value as? String, "0")
-        XCTAssertTrue(element(app, containing: "No route recorded yet today").exists)
+        XCTAssertTrue(element(app, containing: "Route recording is off").exists)
+    }
+
+    /// With no route at all, the day is noted by hand: planned items marked done or not, and a
+    /// stop that wasn't planned jotted down, changed and removed.
+    func testNotesTheDayByHandWithNoRoute() throws {
+        let app = try OfflineBrowseUITests.launchOffline()
+        XCTAssertTrue(app.staticTexts["today.title"].waitForExistence(timeout: 15))
+        app.tabBars.buttons["Log"].tap()
+        let done = app.descendants(matching: .any)["log.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        XCTAssertTrue(done.label.contains("0"), done.label)
+        XCTAssertFalse(app.descendants(matching: .any)["log.driven"].exists, "No distance without a route")
+
+        func row(_ text: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        }
+
+        // The car hire happened.
+        let hire = row("Car hire")
+        XCTAssertTrue(hire.waitForExistence(timeout: 5))
+        hire.tap()
+        let markDone = app.buttons["Done"].firstMatch
+        XCTAssertTrue(markDone.waitForExistence(timeout: 5))
+        markDone.tap()
+        XCTAssertTrue(element(app, containing: "Marked done").waitForExistence(timeout: 5))
+        XCTAssertTrue(done.label.contains("1"), done.label)
+
+        // The cruise didn't.
+        let cruise = row("Sunset cruise")
+        for _ in 0..<3 where !cruise.isHittable { app.swipeUp() }
+        cruise.tap()
+        let didnt = app.buttons["Didn't happen"]
+        XCTAssertTrue(didnt.waitForExistence(timeout: 5))
+        didnt.tap()
+        XCTAssertTrue(row("Sunset cruise").label.contains("Didn't happen"), row("Sunset cruise").label)
+
+        // A stop that wasn't in the plan.
+        let add = app.buttons["log.addStop"]
+        for _ in 0..<3 where !add.isHittable { app.swipeUp() }
+        add.tap()
+        let title = app.textFields["log.stop.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        title.typeText("Oyster shed")
+        app.buttons["log.stop.save"].tap()
+        let added = row("Oyster shed")
+        XCTAssertTrue(added.waitForExistence(timeout: 5))
+        XCTAssertTrue(added.label.contains("Added by you"), added.label)
+
+        // Tapping it edits it; it can be removed again.
+        added.tap()
+        let remove = app.buttons["log.stop.remove"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        XCTAssertTrue(added.waitForNonExistence(timeout: 5))
     }
 }
