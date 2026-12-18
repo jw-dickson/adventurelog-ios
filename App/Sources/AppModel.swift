@@ -60,6 +60,9 @@ final class AppModel {
     /// Apple Maps said to slow down: no lookups before this.
     @ObservationIgnored var routeLookupsPausedUntil: Date?
     @ObservationIgnored var routeLookup: any RouteLookup = MapKitRouteLookup()
+    /// Roads between the plan's stops, looked up with Apple Maps for the Map tab. Kept on this phone only.
+    var roadPaths = RoadPaths()
+    @ObservationIgnored var roadPathLookup: any RoadPathLookup = MapKitRoadPathLookup()
     /// An edit is being sent right now.
     private(set) var isSyncing = false
     /// Sending stopped for a reason the person has to fix (the API key stopped working).
@@ -412,6 +415,7 @@ final class AppModel {
         trackingAllowed = []
         trackingDeclined = []
         routeTimes = RouteTimes()
+        roadPaths = RoadPaths()
         routeLookupsPausedUntil = nil
         trackPoints = [:]
         placeEvents = [:]
@@ -1404,13 +1408,14 @@ final class AppModel {
         trackingAllowed = state.trackingAllowed
         trackingDeclined = state.trackingDeclined
         routeTimes = state.routes
+        roadPaths = state.roadPaths
         for id in savedTrips.keys { show(id) }
     }
 
     func saveDeviceState() {
         let state = DeviceStateStore.State(outbox: outbox, skipped: skipped,
                                            trackingAllowed: trackingAllowed, trackingDeclined: trackingDeclined,
-                                           routes: routeTimes)
+                                           routes: routeTimes, roadPaths: roadPaths)
         let store = deviceState
         queueWrite { try? await store.save(state) }
     }

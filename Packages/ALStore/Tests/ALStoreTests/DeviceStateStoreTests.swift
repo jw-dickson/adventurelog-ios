@@ -21,12 +21,14 @@ struct DeviceStateStoreTests {
         let leg = RouteTimes.Leg(from: ItemSummary.Coordinate(-42.12, 148.30)!, to: ItemSummary.Coordinate(-42.12, 148.34)!,
                                  departure: .now)
         state.routes.record(leg, seconds: 600, at: .now)
+        state.roadPaths.record(.init(from: leg.from, to: leg.to, travel: .driving), path: [leg.from, leg.to], at: .now)
         try await store.save(state)
 
         let relaunched = DeviceStateStore(directory: directory)
         let loaded = await relaunched.load()
         #expect(loaded == state)
         #expect(loaded.outbox.waitingCount == 1)
+        #expect(loaded.roadPaths.entries.count == 1)
     }
 
     @Test func unreadableStateStartsEmptyAndRemoveAllDeletes() async throws {
