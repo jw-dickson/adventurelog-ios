@@ -163,6 +163,8 @@ final class AppModel {
         static let remindersEnabled = "al.remindersEnabled"
         static let reminderSettings = "al.reminderSettings"
         static let reminderOfferDismissed = "al.reminderOfferDismissed"
+        /// The trip being recorded, kept while recording so a relaunch can pick it up again.
+        static let recordingTrip = "al.recordingTrip"
     }
 
     // Tracking: only on the days of a trip the person agreed to; the log never leaves the phone.
@@ -173,6 +175,12 @@ final class AppModel {
     private(set) var trackingDeclined: Set<String> = []
     /// The trip being recorded right now.
     private(set) var trackedTripID: String?
+    /// Relaunched while recording this trip: recording has started again, but the trips aren't
+    /// read back yet. Points that arrive meanwhile wait in `pendingPoints`.
+    private var resumingTripID: String?
+    private var pendingPoints: [TrackPoint] = []
+    /// The saved trips have been read back this session, so a trip missing from them really isn't there.
+    private var savedTripsRestored = false
     /// Recorded points and geofence events, by trip, once read from disk.
     private(set) var trackPoints: [String: [TrackPoint]] = [:]
     private(set) var placeEvents: [String: [PlaceEvent]] = [:]
@@ -411,6 +419,10 @@ final class AppModel {
         midnightTask = nil
         // Stop first: points already buffered belong to the old session and are dropped.
         trackedTripID = nil
+        resumingTripID = nil
+        pendingPoints = []
+        savedTripsRestored = false
+        defaults.removeObject(forKey: Keys.recordingTrip)
         tracker.stop()
         trackingAllowed = []
         trackingDeclined = []
@@ -456,6 +468,14 @@ final class AppModel {
 
     /// Shows the saved list immediately, then refreshes from the server when reachable.
     func loadTrips() async {
+        await restoreSavedState()
+        startMonitoringNetwork()
+        sendSoon()
+        await refreshTrips()
+    }
+
+    /// Reads back what's on the phone: unsent edits and choices, the trip list and the trips kept offline.
+    private func restoreSavedState() async {
         let started = session
         await loadDeviceState()
         if ownedTrips.isEmpty, sharedTrips.isEmpty, let saved = await snapshots.tripList(),
@@ -466,9 +486,11 @@ final class AppModel {
         }
         if selectedTripID == nil { selectedTripID = sections().current?.id }
         await restoreSavedTrips()
-        startMonitoringNetwork()
-        sendSoon()
-        await refreshTrips()
+        guard session == started, credentials != nil else { return }
+        if !savedTripsRestored {
+            savedTripsRestored = true
+            updateTracking()
+        }
     }
 
     /// Shows the saved copies of the trips kept offline, before (and whether or not) the server answers.
@@ -1086,6 +1108,11 @@ final class AppModel {
         guard credentials != nil, let id = trackableTripToday,
               let plan = trips[id]?.plan, tracker.authorization != .denied, tracker.authorization != .restricted
         else {
+            // Relaunched mid-recording: until the trips are read back, not finding one says nothing.
+            if resumingTripID != nil, !savedTripsRestored { return }
+            resumingTripID = nil
+            pendingPoints = []
+            defaults.removeObject(forKey: Keys.recordingTrip)
             if trackedTripID != nil || tracker.isRunning || !geofencesChecked {
                 geofencesChecked = true
                 tracker.flush()
@@ -1103,7 +1130,15 @@ final class AppModel {
             tracker.flush()
             trackedTripID = id
         }
+        defaults.set(id, forKey: Keys.recordingTrip)
         tracker.start()
+        if let resumed = resumingTripID {
+            // What was recorded while the trips were being read back belongs to the trip it was recorded for.
+            let pending = pendingPoints
+            resumingTripID = nil
+            pendingPoints = []
+            if resumed == id { recorded(pending) }
+        }
         let places = TripLog.placesToWatch(on: today, plan: plan, skipped: skipped[id] ?? [], now: now).map {
             LocationTracker.Place(rowID: $0.rowID, latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude, radius: $0.radius)
         }
@@ -1128,8 +1163,25 @@ final class AppModel {
         }
     }
 
+    /// iOS relaunched the app while it was recording (in the background, or because it was ended
+    /// and opened again). Core Location wants live updates and the background session started
+    /// again during launch, or it stops delivering them, so recording restarts at once, before the
+    /// trips are read back; `updateTracking` then decides as usual. Called from the app delegate.
+    func resumeTrackingAfterLaunch() {
+        guard credentials != nil, trackedTripID == nil, resumingTripID == nil, tracker.isAuthorized,
+              let id = defaults.string(forKey: Keys.recordingTrip) else { return }
+        resumingTripID = id
+        tracker.start()
+        // The window may never open on a background launch, so don't wait for it to load the trips.
+        Task { await restoreSavedState() }
+    }
+
     private func recorded(_ points: [TrackPoint]) {
-        guard credentials != nil, let id = trackedTripID, !points.isEmpty, let plan = trips[id]?.plan else { return }
+        guard credentials != nil, !points.isEmpty else { return }
+        guard let id = trackedTripID, let plan = trips[id]?.plan else {
+            if resumingTripID != nil { pendingPoints += points }
+            return
+        }
         // Only points on the trip's days are kept: a batch handed over just after midnight on the
         // last day keeps its points from before midnight and drops the rest.
         let points = points.filter { plan.day(for: CalendarDate($0.time, in: plan.timeZone)) != nil }
