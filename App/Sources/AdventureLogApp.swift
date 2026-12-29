@@ -3,14 +3,19 @@
 import ALDesign
 import ALStore
 import SwiftUI
+import UIKit
 import UserNotifications
 
 @main
 struct AdventureLogApp: App {
-    @State private var model = AppModel.forLaunch()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var model: AppModel
     private let colorScheme = LaunchOptions.current.colorScheme
 
     init() {
+        let model = AppModel.forLaunch()
+        _model = State(initialValue: model)
+        AppDelegate.model = model
         UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
     }
 
@@ -24,6 +29,20 @@ struct AdventureLogApp: App {
         .backgroundTask(.appRefresh(AppModel.refreshTaskID)) { [model] in
             await model.backgroundRefresh()
         }
+    }
+}
+
+/// Launch, for Core Location: a relaunch while recording has to start recording again before
+/// launch finishes (Apple's "Supporting live updates in SwiftUI and Mac Catalyst apps").
+@MainActor
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    /// The app's model, set as the app starts, before launch finishes.
+    static var model: AppModel?
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        Self.model?.resumeTrackingAfterLaunch()
+        return true
     }
 }
 
